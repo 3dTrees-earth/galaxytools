@@ -1,29 +1,37 @@
 <tool id="3dtrees_standardization" name="3DTrees: LAS/LAZ Standardization" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="24.2">
     <description>Standardize LAS/LAZ files or validate collections for consistency</description>
     <macros>
-        <token name="@TOOL_VERSION@">1.2.1</token>
+        <token name="@TOOL_VERSION@">1.3.0</token>
         <token name="@VERSION_SUFFIX@">0</token>
     </macros>
     <requirements>
         <container type="docker">ghcr.io/3dtrees-earth/3dtrees-pc-standard:@TOOL_VERSION@</container>
     </requirements>
     <command detect_errors="exit_code"><![CDATA[
+        ## the tool reads GALAXY_SLOTS and GALAXY_MEMORY_MB itself (cores and chunk size)
         #if $mode.task == 'single_file':
-            cp '$mode.input' input.laz &&
-            Rscript /src/run.R
+            ln -s '$mode.input' input.laz &&
+            python -m pc_standard
             --dataset-path ./input.laz
             --output-dir ./
             --method single_file
             --min-density '$mode.min_density'
-            #if $mode.removeable_attributes:
-                --removeable_attributes '$mode.removeable_attributes'
+            #if $mode.removeable_attributes and str($mode.removeable_attributes).strip():
+                --removeable_attributes $mode.removeable_attributes
             #end if
+            #if $mode.source.source_crs and str($mode.source.source_crs).strip():
+                --source-crs '$mode.source.source_crs'
+                --source-crs-origin '$mode.source.source_crs_origin'
+            #end if
+            &&
+            ## no usable CRS -> no hull; keep the output defined
+            ([ -f input_convex_hull_wgs84.GeoJSON ] || echo '{"type": "FeatureCollection", "features": []}' > input_convex_hull_wgs84.GeoJSON)
         #else:
             mkdir -p ./input_files &&
             #for $f in $mode.input_collection
-                cp '$f' ./input_files/'${f.element_identifier}.laz' &&
+                ln -s '$f' ./input_files/'${f.element_identifier}.laz' &&
             #end for
-            Rscript /src/run.R
+            python -m pc_standard
             --dataset-path ./input_files/
             --output-dir ./
             --method collection
@@ -37,21 +45,36 @@
         <conditional name="mode">
             <param name="task" type="select" label="Mode">
                 <option value="single_file">Single File Standardization</option>
-                <option value="collection">Collection Validation</option>
+                <option value="collection">Collection Validation (gate on standardized files)</option>
             </param>
             <when value="single_file">
-                <param name="input" type="data" format="laz" label="Point Cloud File" 
-                       help="LAS/LAZ point cloud file to standardize (CRS validation, density check, format normalization)"/>
-                <param argument="--min-density" type="integer" min="1" max="10000" value="10" 
-                       label="Minimum Point Density" 
-                       help="Minimum acceptable point density in points per square meter. Default: 10 pts/m²"/>
+                <param name="input" type="data" format="laz" label="Point Cloud File"
+                       help="LAS/LAZ point cloud (LAS 1.0 to 1.4). Written as LAS 1.4 with one WKT CRS record."/>
+                <section name="source" title="Source CRS" expanded="false">
+                    <param argument="--source-crs" type="text" value="" optional="true" label="Source CRS"
+                           help="EPSG code (e.g. 25832), WKT, or 'local'. Leave empty to use the CRS of the file.">
+                        <sanitizer invalid_char="">
+                            <valid initial="string.printable"><remove value="&apos;"/></valid>
+                        </sanitizer>
+                    </param>
+                    <param argument="--source-crs-origin" type="select" label="Origin of the source CRS"
+                           help="uploader: confirmed by the uploader, overrides the file CRS. detected: found by a preflight check, only used when the file names no usable CRS.">
+                        <option value="detected" selected="true">detected</option>
+                        <option value="uploader">uploader</option>
+                    </param>
+                </section>
+                <param argument="--min-density" type="integer" min="1" max="10000" value="10"
+                       label="Minimum Point Density"
+                       help="Point density (points per square meter) below which a warning is logged. Default: 10"/>
                 <param argument="--removeable_attributes" type="text" value="" optional="true"
-                       label="Attributes to Remove" 
-                       help="Space-separated list of attribute names to remove (e.g., 'Intensity UserData'). Leave empty for auto-detection."/>
+                       label="Attributes to Remove"
+                       help="Space-separated attribute names. Core attributes are written as 0, extra-bytes attributes are left out.">
+                    <validator type="regex" message="Attribute names separated by spaces">^[A-Za-z0-9_ ]*$</validator>
+                </param>
             </when>
             <when value="collection">
-                <param name="input_collection" type="data" format="laz" multiple="true" label="Point Cloud Collection" 
-                       help="Multiple LAZ/LAS files to validate for consistency (CRS homogeneity, attribute consistency, overlaps)"/>
+                <param name="input_collection" type="data" format="laz" multiple="true" label="Point Cloud Collection"
+                       help="Standardized LAZ files. The gate fails when their CRSs differ or local and georeferenced files are mixed, and warns when a file is more than 100 m from every other file."/>
                 <param argument="--approx-location" type="text" optional="true"
                        label="Approximate location (lon, lat)"
                        help="Optional WGS84 point as a lon, lat tuple, for example (7.85, 47.99). Overrides the calculated collection centroid when provided.">
@@ -75,29 +98,73 @@
         </data>
     </outputs>
     <tests>
-            <test expect_num_outputs="3">
+        <!-- georeferenced file: EPSG:32632 kept, LAS 1.4 written -->
+        <test expect_num_outputs="3">
             <conditional name="mode">
                 <param name="task" value="single_file"/>
                 <param name="input" value="mikro.laz" ftype="laz"/>
-                <param name="min_density" value="10"/>
             </conditional>
             <output name="pc_standardized" ftype="laz">
-                <assert_contents>
-                    <has_size min="1000"/>
-                </assert_contents>
+                <assert_contents><has_size min="1000"/></assert_contents>
             </output>
             <output name="convex_hull" ftype="geojson">
-                <assert_contents>
-                    <has_json_property_with_text property="type" text="FeatureCollection"/>
-                </assert_contents>
+                <assert_contents><has_json_property_with_text property="type" text="FeatureCollection"/></assert_contents>
             </output>
             <output name="metadata_json" ftype="json">
                 <assert_contents>
                     <has_text text='"point_count": 12917'/>
-                    <has_text text='"standardized": true'/>
+                    <has_text text='"tool_version": "1.3.0"'/>
+                    <has_json_property_with_value property="epsg" value="32632"/>
+                    <has_json_property_with_value property="source" value='"file_wkt"'/>
                 </assert_contents>
             </output>
         </test>
+        <!-- no CRS: coordinates kept, LOCAL_CS, empty hull -->
+        <test expect_num_outputs="3">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro_no_crs.laz" ftype="laz"/>
+            </conditional>
+            <output name="metadata_json" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="source" value='"local"'/>
+                    <has_text text="LOCAL_CS"/>
+                </assert_contents>
+            </output>
+            <output name="convex_hull" ftype="geojson">
+                <assert_contents><has_text text='"features": []'/></assert_contents>
+            </output>
+        </test>
+        <!-- uploader-confirmed source CRS overrides the file CRS -->
+        <test expect_num_outputs="3">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro.laz" ftype="laz"/>
+                <section name="source">
+                    <param name="source_crs" value="25832"/>
+                    <param name="source_crs_origin" value="uploader"/>
+                </section>
+            </conditional>
+            <output name="metadata_json" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="source" value='"source_crs_uploader"'/>
+                    <has_json_property_with_value property="epsg" value="25832"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- a source CRS that does not fit the data stops the job -->
+        <test expect_exit_code="1" expect_failure="true">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro.laz" ftype="laz"/>
+                <section name="source">
+                    <param name="source_crs" value="2056"/>
+                    <param name="source_crs_origin" value="uploader"/>
+                </section>
+            </conditional>
+            <assert_stderr><has_text text="does not fit the data"/></assert_stderr>
+        </test>
+        <!-- collection gate passes for two local files -->
         <test expect_num_outputs="1">
             <conditional name="mode">
                 <param name="task" value="collection"/>
@@ -107,161 +174,36 @@
             <output name="collection_summary" ftype="json">
                 <assert_contents>
                     <has_json_property_with_value property="n_tiles" value="2"/>
-                    <has_json_property_with_value property="homogeneous_crs" value="true"/>
-                    <has_json_property_with_value property="homogeneous_attribute_names" value="true"/>
+                    <has_json_property_with_value property="passed" value="true"/>
                     <has_json_property_with_value property="longitude" value="7.85"/>
-                    <has_json_property_with_value property="latitude" value="47.99"/>
-                    <has_json_property_with_value property="crs" value='"EPSG:4326"'/>
-                    <has_json_property_with_value property="source" value='"approximate_input"'/>
-                    <has_json_property_with_value property="available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_crs" value='"LOCAL_OR_UNKNOWN"'/>
-                    <has_json_property_with_value property="multipolygon_source" value='"source"'/>
-                    <has_json_property_with_value property="multipolygon_available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_wgs84_available" value="false"/>
-                    <has_json_property_with_value property="concave_hull_crs" value='"LOCAL_OR_UNKNOWN"'/>
-                    <has_json_property_with_value property="concave_hull_source" value='"source"'/>
                 </assert_contents>
             </output>
         </test>
-        <test expect_num_outputs="1">
-            <conditional name="mode">
-                <param name="task" value="collection"/>
-                <param name="input_collection" value="mikro_no_crs.laz,mikro2_no_crs.laz" ftype="laz"/>
-            </conditional>
-            <output name="collection_summary" ftype="json">
-                <assert_contents>
-                    <has_json_property_with_value property="n_tiles" value="2"/>
-                    <has_json_property_with_value property="homogeneous_crs" value="true"/>
-                    <has_json_property_with_value property="multipolygon_crs" value='"LOCAL_OR_UNKNOWN"'/>
-                    <has_json_property_with_value property="multipolygon_source" value='"source"'/>
-                    <has_json_property_with_value property="multipolygon_available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_wgs84_available" value="false"/>
-                    <has_json_property_with_value property="centroid" value='{"longitude": null, "latitude": null, "crs": "EPSG:4326", "source": "unavailable", "available": false}'/>
-                    <has_json_property_with_value property="source" value='"unavailable"'/>
-                    <has_json_property_with_value property="available" value="false"/>
-                </assert_contents>
-            </output>
-        </test>
-        <test expect_num_outputs="1">
+        <!-- collection gate fails: local and georeferenced files mixed -->
+        <test expect_exit_code="1" expect_failure="true">
             <conditional name="mode">
                 <param name="task" value="collection"/>
                 <param name="input_collection" value="mikro.laz,mikro_no_crs.laz" ftype="laz"/>
             </conditional>
-            <output name="collection_summary" ftype="json">
-                <assert_contents>
-                    <has_json_property_with_value property="n_tiles" value="2"/>
-                    <has_json_property_with_value property="homogeneous_crs" value="false"/>
-                    <has_json_property_with_value property="multipolygon_crs" value='"MIXED_OR_UNKNOWN"'/>
-                    <has_json_property_with_value property="multipolygon_source" value='"source"'/>
-                    <has_json_property_with_value property="multipolygon_available" value="false"/>
-                    <has_json_property_with_value property="multipolygon_wgs84_available" value="false"/>
-                    <has_json_property_with_value property="tiles_any_overlap" value="null"/>
-                    <has_json_property_with_value property="tiles_all_disjoint" value="null"/>
-                    <has_json_property_with_value property="centroid" value='{"longitude": null, "latitude": null, "crs": "EPSG:4326", "source": "unavailable", "available": false}'/>
-                    <has_json_property_with_value property="source" value='"unavailable"'/>
-                    <has_json_property_with_value property="available" value="false"/>
-                </assert_contents>
-            </output>
-        </test>
-        <test expect_num_outputs="1">
-            <conditional name="mode">
-                <param name="task" value="collection"/>
-                <param name="input_collection" value="mikro_invalid_crs.laz" ftype="laz"/>
-            </conditional>
-            <output name="collection_summary" ftype="json">
-                <assert_contents>
-                    <has_json_property_with_value property="n_tiles" value="1"/>
-                    <has_json_property_with_value property="homogeneous_crs" value="true"/>
-                    <has_json_property_with_value property="multipolygon_crs" value='"LOCAL_OR_UNKNOWN"'/>
-                    <has_json_property_with_value property="multipolygon_source" value='"source"'/>
-                    <has_json_property_with_value property="multipolygon_available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_wgs84_available" value="false"/>
-                    <has_json_property_with_value property="centroid" value='{"longitude": null, "latitude": null, "crs": "EPSG:4326", "source": "unavailable", "available": false}'/>
-                    <has_json_property_with_value property="source" value='"unavailable"'/>
-                    <has_json_property_with_value property="available" value="false"/>
-                </assert_contents>
-            </output>
-        </test>
-        <test expect_num_outputs="1">
-            <conditional name="mode">
-                <param name="task" value="collection"/>
-                <param name="input_collection" value="mikro.laz,mikro2.laz" ftype="laz"/>
-                <param name="approx_location" value="(7.86, 48.01)"/>
-            </conditional>
-            <output name="collection_summary" ftype="json">
-                <assert_contents>
-                    <has_json_property_with_value property="n_tiles" value="2"/>
-                    <has_json_property_with_value property="homogeneous_crs" value="true"/>
-                    <has_json_property_with_value property="homogeneous_attribute_names" value="true"/>
-                    <has_json_property_with_value property="longitude" value="7.86"/>
-                    <has_json_property_with_value property="latitude" value="48.01"/>
-                    <has_json_property_with_value property="crs" value='"EPSG:4326"'/>
-                    <has_json_property_with_value property="source" value='"approximate_input"'/>
-                    <has_json_property_with_value property="available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_crs" value='"EPSG:4326"'/>
-                    <has_json_property_with_value property="multipolygon_source" value='"wgs84_transform"'/>
-                    <has_json_property_with_value property="multipolygon_available" value="true"/>
-                    <has_json_property_with_value property="multipolygon_wgs84_available" value="true"/>
-                    <has_json_property_with_value property="concave_hull_crs" value='"EPSG:4326"'/>
-                    <has_json_property_with_value property="concave_hull_source" value='"wgs84_transform"'/>
-                    <has_json_property_with_value property="centroid" value='{"longitude": 7.86, "latitude": 48.01, "crs": "EPSG:4326", "source": "approximate_input", "available": true}'/>
-                    <has_json_property_with_value property="multipolygon_wkt" value='"MULTIPOLYGON (((7.880911 48.27433, 7.880911 48.27432, 7.880911 48.27432, 7.880909 48.27432, 7.880908 48.27432, 7.880904 48.27432, 7.880865 48.27432, 7.880864 48.27432, 7.880687 48.27432, 7.880685 48.27432, 7.880683 48.27432, 7.880682 48.27432, 7.88068 48.27441, 7.88068 48.27444, 7.88068 48.27444, 7.880683 48.27445, 7.880885 48.27445, 7.880889 48.27445, 7.880899 48.27445, 7.880902 48.27445, 7.880909 48.27439, 7.88091 48.27438, 7.880911 48.27433)), ((7.880911 48.27433, 7.880911 48.27432, 7.880911 48.27432, 7.880909 48.27432, 7.880908 48.27432, 7.880904 48.27432, 7.880865 48.27432, 7.880864 48.27432, 7.880826 48.27432, 7.880823 48.27432, 7.880822 48.27432, 7.880822 48.27433, 7.88082 48.27443, 7.88082 48.27444, 7.880822 48.27444, 7.880839 48.27445, 7.88085 48.27445, 7.880885 48.27445, 7.880889 48.27445, 7.880899 48.27445, 7.880902 48.27445, 7.880909 48.27439, 7.88091 48.27438, 7.880911 48.27433)))"'/>
-                </assert_contents>
-            </output>
+            <assert_stderr><has_text text="Local and georeferenced tiles are mixed"/></assert_stderr>
         </test>
     </tests>
-
     <help><![CDATA[
-**What it does**
+**3DTrees LAS/LAZ Standardization 1.3.0**
 
-This tool supports two modes:
+*Single file*: rejects unusable input with one sentence; finds the CRS (WKT record, GeoKeys EPSG,
+user-defined GeoKeys, GeoTIFF citation; repairs TOWGS84, "Meter" angle units, compound CRSs);
+tests it against the data (area of use, land, units); applies an optional source CRS
+(uploader overrides, detected fills a gap); keeps local coordinates as LOCAL_CS; converts
+degrees, Earth-centred and feet coordinates to UTM; writes LAS 1.4 (PF 6/7/8, one WKT record,
+exact values) and reads it back; metadata with exact statistics (median, q05, q95, distinct),
+the CRS decision, all repairs, the conversion and per-step resources.
 
-**Single File Mode** (standardization):
-Standardizes a single LAS/LAZ file:
+*Collection*: summary of the files and a gate that fails when the CRSs differ or local and
+georeferenced files are mixed, and warns when a file is more than 100 m from all others.
 
-1. **LAS Validation**: Runs ``las_check()`` and fixes header issues
-2. **Bounding Box**: Validates and corrects header bounding box
-3. **Point Density**: Checks density meets minimum threshold
-4. **CRS Validation**: Verifies CRS is defined and transformable to EPSG:4978
-5. **Land Check**: Confirms centroid is on land (using Natural Earth data)
-6. **Format Normalization**: Downgrades Point Data Format to ≤7 for compatibility
-7. **Attribute Cleanup**: Optionally removes specified attributes
-
-**Outputs (single file mode):**
-- Standardized ``.laz`` file
-- Metadata JSON with pre/post standardization info
-- Convex hull GeoJSON in WGS84
-
-**Collection Mode** (validation):
-Validates consistency of multiple LAS/LAZ files:
-
-- **CRS Homogeneity**: Checks if all files share the same coordinate reference system
-- **Attribute Consistency**: Verifies attribute names and types across files
-- **Tile Geometry**: Detects overlaps and gaps between tiles
-- **Global Statistics**: Computes aggregated statistics across all files
-- **Removeable Attributes**: Identifies attributes that are all-NA or constant-zero
-- **Collection Centroid**: Computes a WGS84 centroid from valid collection geometry, or uses an optional approximate lon, lat tuple as a trusted override when provided
-
-**Outputs (collection mode):**
-- ``collection_summary.json`` containing collection-level checks and flags, per-file metadata (CRS, attributes, point counts, convex hulls), and suggested removeable attributes for standardization
-
-**Workflow Usage**
-
-For collection-based workflows:
-1. Run this tool with **Collection Validation** first to check consistency
-2. Use the suggested ``removeable_attributes`` from the collection summary
-3. Then run this tool with **Single File Standardization** (Galaxy maps over collection automatically) for standardization
-
+Cores and chunk size follow GALAXY_SLOTS and GALAXY_MEMORY_MB.
     ]]></help>
-
-    <creator>
-        <person name="Julian Frey" email="julian.frey@wwd.uni-freiburg.de" url="https://orcid.org/0000-0001-7895-702X"/>
-        <person name="Janusch Vajna-Jehle" email="janusch.jehle@geosense.uni-freiburg.de" url="https://orcid.org/0009-0002-0034-9387"/>
-        <person name="Kilian Gerberding" email="kilian.gerberding@geosense.uni-freiburg.de" url="https://orcid.org/0009-0002-5001-2571"/>
-        <person name="Mirko Mälicke" identifier="0000-0002-0424-2651"/>
-        <organization name="3Dtrees-Team, University of Freiburg" url="https://github.com/3dTrees-earth"/>
-    </creator>
-
     <citations>
         <citation type="bibtex">
             @misc{3dtrees_standard, title = {3D Trees Standardization}, author = {3D Trees Project}, year = {2025}}
