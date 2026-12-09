@@ -21,7 +21,6 @@
             #end if
             #if $mode.source.source_crs and str($mode.source.source_crs).strip():
                 --source-crs '$mode.source.source_crs'
-                --source-crs-origin '$mode.source.source_crs_origin'
             #end if
             &&
             ## no usable CRS -> no hull; keep the output defined
@@ -52,15 +51,10 @@
                        help="LAS/LAZ point cloud (LAS 1.0 to 1.4). Written as LAS 1.4 with one WKT CRS record."/>
                 <section name="source" title="Source CRS" expanded="false">
                     <param argument="--source-crs" type="text" value="" optional="true" label="Source CRS"
-                           help="EPSG code (e.g. 25832), WKT, or 'local'. Leave empty to use the CRS of the file.">
+                           help="EPSG code (e.g. 25832), WKT, or 'local', as named by the uploader or a documented source. When given, it overrides the CRS of the file; the job fails if the coordinates cannot be in it. Leave empty to use the CRS of the file.">
                         <sanitizer invalid_char="">
                             <valid initial="string.printable"><remove value="&apos;"/></valid>
                         </sanitizer>
-                    </param>
-                    <param argument="--source-crs-origin" type="select" label="Origin of the source CRS"
-                           help="uploader: confirmed by the uploader, overrides the file CRS. detected: found by a preflight check, only used when the file names no usable CRS.">
-                        <option value="detected" selected="true">detected</option>
-                        <option value="uploader">uploader</option>
                     </param>
                 </section>
                 <param argument="--min-density" type="integer" min="1" max="10000" value="10"
@@ -135,19 +129,18 @@
                 <assert_contents><has_text text='"features": []'/></assert_contents>
             </output>
         </test>
-        <!-- uploader-confirmed source CRS overrides the file CRS -->
+        <!-- a given source CRS overrides the file CRS -->
         <test expect_num_outputs="3">
             <conditional name="mode">
                 <param name="task" value="single_file"/>
                 <param name="input" value="mikro.laz" ftype="laz"/>
                 <section name="source">
                     <param name="source_crs" value="25832"/>
-                    <param name="source_crs_origin" value="uploader"/>
                 </section>
             </conditional>
             <output name="metadata_json" ftype="json">
                 <assert_contents>
-                    <has_json_property_with_value property="source" value='"source_crs_uploader"'/>
+                    <has_json_property_with_value property="source" value='"source_crs"'/>
                     <has_json_property_with_value property="epsg" value="25832"/>
                 </assert_contents>
             </output>
@@ -159,7 +152,6 @@
                 <param name="input" value="mikro.laz" ftype="laz"/>
                 <section name="source">
                     <param name="source_crs" value="2056"/>
-                    <param name="source_crs_origin" value="uploader"/>
                 </section>
             </conditional>
             <assert_stderr><has_text text="does not fit the data"/></assert_stderr>
