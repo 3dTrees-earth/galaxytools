@@ -107,7 +107,7 @@
             <output name="metadata_json" ftype="json">
                 <assert_contents>
                     <has_text text='"point_count": 12917'/>
-                    <has_text text='"tool_version": "1.3.0"'/>
+                    <not_has_text text='"tool_version"'/>
                     <has_json_property_with_value property="epsg" value="32632"/>
                     <has_json_property_with_value property="source" value='"file_wkt"'/>
                 </assert_contents>
@@ -186,10 +186,10 @@
 *Single file*: rejects unusable input with one sentence; finds the CRS (WKT record, GeoKeys EPSG,
 user-defined GeoKeys, GeoTIFF citation; repairs TOWGS84, "Meter" angle units, compound CRSs);
 tests it against the data (area of use, land, units); applies an optional source CRS
-(uploader overrides, detected fills a gap); keeps local coordinates as LOCAL_CS; converts
+(it overrides the file CRS; at sea or a wide span is only a warning); keeps local coordinates as LOCAL_CS; converts
 degrees, Earth-centred and feet coordinates to UTM; writes LAS 1.4 (PF 6/7/8, one WKT record,
 exact values) and reads it back; metadata with exact statistics (median, q05, q95, distinct),
-the CRS decision, all repairs, the conversion and per-step resources.
+the CRS decision, all repairs and the conversion. Resources and per-step timings are in the job log.
 
 *Collection*: summary of the files and a gate that fails when the CRSs differ or local and
 georeferenced files are mixed, and warns when a file is more than 100 m from all others.
